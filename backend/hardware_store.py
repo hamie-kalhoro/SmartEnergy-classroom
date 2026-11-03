@@ -51,23 +51,28 @@ class HardwareEventStore:
             finally:
                 conn.close()
 
+    def load_events(self, since=None):
+        """Return recorded (time, type, students) rows in time order, optionally from `since` on."""
+        if not os.path.exists(self.path):
+            return []
+        with self._lock:
+            conn = self._connect()
+            try:
+                return conn.execute(
+                    'SELECT at, type, students FROM events WHERE at >= ? ORDER BY at, id',
+                    (since or 0,),
+                ).fetchall()
+            finally:
+                conn.close()
+
     def load_sessions(self):
         """Return recorded sessions as lists of (time, type, students).
 
         A session ends when the board restarts or after a long silence. Sessions too
         short to learn from are left out.
         """
-        if not os.path.exists(self.path):
-            return []
-        with self._lock:
-            conn = self._connect()
-            try:
-                rows = conn.execute('SELECT at, type, students FROM events ORDER BY at, id').fetchall()
-            finally:
-                conn.close()
-
         sessions, current = [], []
-        for at, event_type, students in rows:
+        for at, event_type, students in self.load_events():
             if current and (event_type == 'boot' or at - current[-1][0] > SESSION_GAP_SECONDS):
                 sessions.append(current)
                 current = []

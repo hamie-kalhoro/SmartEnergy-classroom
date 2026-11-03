@@ -1,8 +1,9 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-    FiActivity, FiAlertTriangle, FiCpu, FiLogIn, FiLogOut, FiPower, FiRadio, FiRefreshCw, FiShield, FiSun, FiTrendingUp, FiWind, FiZap
+    FiActivity, FiAlertTriangle, FiBarChart2, FiCpu, FiLogIn, FiLogOut, FiPower, FiRadio, FiRefreshCw, FiShield, FiSun, FiTrendingUp, FiWind, FiZap
 } from 'react-icons/fi';
 import api from '../api';
+import HardwareAnalytics from './HardwareAnalytics';
 import './HardwarePortal.css';
 
 const POLL_MS = 1000;
@@ -263,6 +264,7 @@ function HardwarePortal() {
     const [resetError, setResetError] = useState('');
     const [retrainError, setRetrainError] = useState('');
     const [flash, setFlash] = useState(null);
+    const [tab, setTab] = useState('live');
     const lastEventId = useRef(null);
     const flashTimer = useRef(null);
 
@@ -368,128 +370,145 @@ function HardwarePortal() {
                 </div>
             </header>
 
-            {notice && (
-                <div className={`hwp-notice is-${notice.tone}`} role="status">
-                    <FiAlertTriangle size={18} />
-                    <div><strong>{notice.title}</strong><span>{notice.text}</span></div>
-                </div>
-            )}
-            {resetError && (
-                <div className="hwp-notice is-bad" role="alert">
-                    <FiAlertTriangle size={18} />
-                    <div><strong>Reset failed</strong><span>{resetError}</span></div>
-                </div>
-            )}
-
-            <div className={`hwp-main ${connected ? '' : 'is-stale'}`}>
-                <section className="hwp-card hwp-twin-card" aria-labelledby="hwp-twin-title">
-                    <div className="hwp-card-head">
-                        <h2 id="hwp-twin-title">Live board</h2>
-                        <span className="hwp-muted">{connected ? 'Follows the real relays' : 'Last known state'}</span>
-                    </div>
-                    <HardwareTwin devices={devices} flash={flash} stale={!connected} />
-                    <div className="hwp-devices">
-                        {DEVICES.map(({ key, label, icon: Icon, stage }) => {
-                            const state = deviceState(devices, key);
-                            return (
-                                <div className={`hwp-device is-${state}`} key={key}>
-                                    <span className="hwp-device-icon"><Icon size={17} /></span>
-                                    <div><strong>{label}</strong><small>{stage}</small></div>
-                                    <em>{stateLabel[state]}</em>
-                                </div>
-                            );
-                        })}
-                    </div>
-                </section>
-
-                <div className="hwp-side">
-                    <section className="hwp-card hwp-occupancy" aria-labelledby="hwp-count-title">
-                        <h2 id="hwp-count-title">Students in room</h2>
-                        <div className="hwp-count" aria-live="polite" key={students}>{students ?? '--'}</div>
-                        <div className="hwp-seats" aria-hidden="true">
-                            {Array.from({ length: FULL_LOAD_STUDENTS }, (_, i) => (
-                                <span key={i} className={students !== null && i < students ? 'on' : ''} />
-                            ))}
-                        </div>
-                        <p className="hwp-muted">
-                            {toFullLoad === null
-                                ? 'Waiting for a sensor event'
-                                : toFullLoad === 0
-                                    ? 'Full load reached'
-                                    : `${toFullLoad} more to reach full load`}
-                        </p>
-                        <dl className="hwp-stats">
-                            <div><dt>Entries</dt><dd>{status?.entries ?? 0}</dd></div>
-                            <div><dt>Exits</dt><dd>{status?.exits ?? 0}</dd></div>
-                            <div><dt>Last event</dt><dd>{status?.last_event_at ? timeAgo(status.last_event_at) : 'None'}</dd></div>
-                        </dl>
-                    </section>
-
-                    <section className="hwp-card" aria-labelledby="hwp-rules-title">
-                        <div className="hwp-card-head">
-                            <h2 id="hwp-rules-title">Automation rules</h2>
-                            <strong className="hwp-load">{load === null ? '--' : `${load}%`}</strong>
-                        </div>
-                        <ul className="hwp-rules">
-                            {RULES.map(rule => (
-                                <li key={rule.load} className={load === rule.load ? 'is-active' : ''} aria-current={load === rule.load ? 'true' : undefined}>
-                                    <span className="hwp-rule-load">{rule.load}%</span>
-                                    <div><strong>{rule.occupancy}</strong><small>{rule.action}</small></div>
-                                </li>
-                            ))}
-                        </ul>
-                    </section>
-                </div>
+            <div className="hwp-tabs" role="tablist" aria-label="Hardware views">
+                {[{ key: 'live', label: 'Live', icon: FiRadio }, { key: 'analytics', label: 'Analytics', icon: FiBarChart2 }].map(({ key, label, icon: Icon }) => (
+                    <button key={key} type="button" role="tab" id={`hwp-tab-${key}`} aria-selected={tab === key}
+                        aria-controls={`hwp-panel-${key}`} className={tab === key ? 'is-active' : ''} onClick={() => setTab(key)}>
+                        <Icon size={15} />{label}
+                    </button>
+                ))}
             </div>
 
-            <ForecastCard forecast={status?.forecast} connected={connected} onRetrain={handleRetrain} retrainError={retrainError} />
-
-            <div className="hwp-lower">
-                <section className="hwp-card" aria-labelledby="hwp-flow-title">
-                    <div className="hwp-card-head">
-                        <h2 id="hwp-flow-title">How it works</h2>
-                    </div>
-                    <ol className="hwp-flow">
-                        {PIPELINE.map(({ icon: Icon, title, text }) => (
-                            <li key={title}>
-                                <span className="hwp-flow-icon"><Icon size={17} /></span>
-                                <div><strong>{title}</strong><small>{text}</small></div>
-                            </li>
-                        ))}
-                    </ol>
-                    <p className="hwp-footnote">
-                        The board makes every switching decision itself, so the lights and fans keep working even if this portal or the laptop goes offline.
-                    </p>
-                </section>
-
-                <section className="hwp-card" aria-labelledby="hwp-feed-title">
-                    <div className="hwp-card-head">
-                        <h2 id="hwp-feed-title">Live events</h2>
-                        <span className="hwp-muted">Newest first</span>
-                    </div>
-                    {events.length === 0 ? (
-                        <div className="hwp-empty">
-                            <FiRadio size={22} />
-                            <p>No events yet. Walk past a sensor to see it appear here.</p>
+            {tab === 'analytics' ? (
+                <div role="tabpanel" id="hwp-panel-analytics" aria-labelledby="hwp-tab-analytics">
+                    <HardwareAnalytics model={status?.forecast?.model} />
+                </div>
+            ) : (
+                <div role="tabpanel" id="hwp-panel-live" aria-labelledby="hwp-tab-live" className="hwp-live">
+                    {notice && (
+                        <div className={`hwp-notice is-${notice.tone}`} role="status">
+                            <FiAlertTriangle size={18} />
+                            <div><strong>{notice.title}</strong><span>{notice.text}</span></div>
                         </div>
-                    ) : (
-                        <ul className="hwp-feed">
-                            {events.slice(0, 12).map(event => {
-                                const meta = EVENT_META[event.type];
-                                const Icon = meta.icon;
-                                return (
-                                    <li key={event.id}>
-                                        <span className={`hwp-feed-icon is-${meta.tone}`}><Icon size={14} /></span>
-                                        <strong>{meta.title}</strong>
-                                        <span className="hwp-feed-detail">{meta.detail(event)}</span>
-                                        <time dateTime={event.at}>{new Date(event.at).toLocaleTimeString()}</time>
-                                    </li>
-                                );
-                            })}
-                        </ul>
                     )}
-                </section>
-            </div>
+                    {resetError && (
+                        <div className="hwp-notice is-bad" role="alert">
+                            <FiAlertTriangle size={18} />
+                            <div><strong>Reset failed</strong><span>{resetError}</span></div>
+                        </div>
+                    )}
+
+                    <div className={`hwp-main ${connected ? '' : 'is-stale'}`}>
+                        <section className="hwp-card hwp-twin-card" aria-labelledby="hwp-twin-title">
+                            <div className="hwp-card-head">
+                                <h2 id="hwp-twin-title">Live board</h2>
+                                <span className="hwp-muted">{connected ? 'Follows the real relays' : 'Last known state'}</span>
+                            </div>
+                            <HardwareTwin devices={devices} flash={flash} stale={!connected} />
+                            <div className="hwp-devices">
+                                {DEVICES.map(({ key, label, icon: Icon, stage }) => {
+                                    const state = deviceState(devices, key);
+                                    return (
+                                        <div className={`hwp-device is-${state}`} key={key}>
+                                            <span className="hwp-device-icon"><Icon size={17} /></span>
+                                            <div><strong>{label}</strong><small>{stage}</small></div>
+                                            <em>{stateLabel[state]}</em>
+                                        </div>
+                                    );
+                                })}
+                            </div>
+                        </section>
+
+                        <div className="hwp-side">
+                            <section className="hwp-card hwp-occupancy" aria-labelledby="hwp-count-title">
+                                <h2 id="hwp-count-title">Students in room</h2>
+                                <div className="hwp-count" aria-live="polite" key={students}>{students ?? '--'}</div>
+                                <div className="hwp-seats" aria-hidden="true">
+                                    {Array.from({ length: FULL_LOAD_STUDENTS }, (_, i) => (
+                                        <span key={i} className={students !== null && i < students ? 'on' : ''} />
+                                    ))}
+                                </div>
+                                <p className="hwp-muted">
+                                    {toFullLoad === null
+                                        ? 'Waiting for a sensor event'
+                                        : toFullLoad === 0
+                                            ? 'Full load reached'
+                                            : `${toFullLoad} more to reach full load`}
+                                </p>
+                                <dl className="hwp-stats">
+                                    <div><dt>Entries</dt><dd>{status?.entries ?? 0}</dd></div>
+                                    <div><dt>Exits</dt><dd>{status?.exits ?? 0}</dd></div>
+                                    <div><dt>Last event</dt><dd>{status?.last_event_at ? timeAgo(status.last_event_at) : 'None'}</dd></div>
+                                </dl>
+                            </section>
+
+                            <section className="hwp-card" aria-labelledby="hwp-rules-title">
+                                <div className="hwp-card-head">
+                                    <h2 id="hwp-rules-title">Automation rules</h2>
+                                    <strong className="hwp-load">{load === null ? '--' : `${load}%`}</strong>
+                                </div>
+                                <ul className="hwp-rules">
+                                    {RULES.map(rule => (
+                                        <li key={rule.load} className={load === rule.load ? 'is-active' : ''} aria-current={load === rule.load ? 'true' : undefined}>
+                                            <span className="hwp-rule-load">{rule.load}%</span>
+                                            <div><strong>{rule.occupancy}</strong><small>{rule.action}</small></div>
+                                        </li>
+                                    ))}
+                                </ul>
+                            </section>
+                        </div>
+                    </div>
+
+                    <ForecastCard forecast={status?.forecast} connected={connected} onRetrain={handleRetrain} retrainError={retrainError} />
+
+                    <div className="hwp-lower">
+                        <section className="hwp-card" aria-labelledby="hwp-flow-title">
+                            <div className="hwp-card-head">
+                                <h2 id="hwp-flow-title">How it works</h2>
+                            </div>
+                            <ol className="hwp-flow">
+                                {PIPELINE.map(({ icon: Icon, title, text }) => (
+                                    <li key={title}>
+                                        <span className="hwp-flow-icon"><Icon size={17} /></span>
+                                        <div><strong>{title}</strong><small>{text}</small></div>
+                                    </li>
+                                ))}
+                            </ol>
+                            <p className="hwp-footnote">
+                                The board makes every switching decision itself, so the lights and fans keep working even if this portal or the laptop goes offline.
+                            </p>
+                        </section>
+
+                        <section className="hwp-card" aria-labelledby="hwp-feed-title">
+                            <div className="hwp-card-head">
+                                <h2 id="hwp-feed-title">Live events</h2>
+                                <span className="hwp-muted">Newest first</span>
+                            </div>
+                            {events.length === 0 ? (
+                                <div className="hwp-empty">
+                                    <FiRadio size={22} />
+                                    <p>No events yet. Walk past a sensor to see it appear here.</p>
+                                </div>
+                            ) : (
+                                <ul className="hwp-feed">
+                                    {events.slice(0, 12).map(event => {
+                                        const meta = EVENT_META[event.type];
+                                        const Icon = meta.icon;
+                                        return (
+                                            <li key={event.id}>
+                                                <span className={`hwp-feed-icon is-${meta.tone}`}><Icon size={14} /></span>
+                                                <strong>{meta.title}</strong>
+                                                <span className="hwp-feed-detail">{meta.detail(event)}</span>
+                                                <time dateTime={event.at}>{new Date(event.at).toLocaleTimeString()}</time>
+                                            </li>
+                                        );
+                                    })}
+                                </ul>
+                            )}
+                        </section>
+                    </div>
+                </div>
+            )}
         </div>
     );
 }
