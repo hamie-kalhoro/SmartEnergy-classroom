@@ -2,9 +2,10 @@ import logging
 import time
 from functools import wraps
 
-from flask import Blueprint, jsonify
+from flask import Blueprint, jsonify, request
 from flask_jwt_extended import jwt_required, get_jwt_identity
 
+from hardware_analytics import RANGES, summarize
 from hardware_bridge import bridge
 from hardware_ml import forecaster
 from hardware_store import store
@@ -72,3 +73,17 @@ def retrain_forecast():
     if not forecaster.retrain():
         return jsonify({'success': False, 'message': 'Training is already running.'}), 409
     return jsonify({'success': True, 'message': 'Training started.'}), 202
+
+
+@hardware_bp.route('/api/hardware/analytics', methods=['GET'])
+@admin_only
+def get_analytics():
+    """Sessions, count checks and load-stage time from the recorded sensor events."""
+    range_name = request.args.get('range', 'all')
+    if range_name not in RANGES:
+        return jsonify({'success': False, 'message': f'range must be one of {", ".join(RANGES)}'}), 400
+    try:
+        return jsonify({'success': True, **summarize(range_name)})
+    except Exception:
+        logger.exception('Hardware analytics failed.')
+        return jsonify({'success': False, 'message': 'Analytics could not be calculated.'}), 500
