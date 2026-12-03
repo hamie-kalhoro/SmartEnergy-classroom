@@ -70,7 +70,7 @@ cp backend/.env.example backend/.env
 | `HARDWARE_SERIAL_PORT` | Optional USB port for the ESP32, such as `COM6` |
 
 > [!WARNING]
-> If `DATABASE_URL` is set and reachable, the app and any database scripts use that database, including its live data. If it can't be reached within 3 seconds, the app silently falls back to SQLite, so check the `>>> DATABASE:` line at startup to see which one is in use.
+> If `DATABASE_URL` is set and reachable, the app and any database scripts use that database, including its live data. If it can't be reached within 10 seconds (`DB_CONNECT_TIMEOUT`), the app prints the reason and falls back to SQLite until the next restart, so check the `>>> DATABASE:` lines at startup to see which one is in use. A Supabase free project that has been paused reports `tenant/user ... not found`; restore it from the Supabase dashboard and restart the backend.
 
 ### 2. Start the backend
 

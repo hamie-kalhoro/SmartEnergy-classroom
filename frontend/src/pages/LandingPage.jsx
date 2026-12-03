@@ -305,7 +305,7 @@ const LandingPage = () => {
 
                     <p className="lp-supervisor">
                         <span>Project Supervision</span>
-                        <strong>Madam Anam Ali</strong>
+                        <strong>Dr. Anam Memon</strong>
                     </p>
                 </div>
             </section>

@@ -12,14 +12,20 @@ def is_backend_online(db_url):
     """Reliably check if the Postgres DB is authenticated and reachable before committing to the URI."""
     if not db_url or 'localhost' in db_url or 'sqlite' in db_url:
         return False
+    # 10s leaves room for a slow first connection (Supabase waking up, cross-region latency)
+    timeout = int(os.getenv('DB_CONNECT_TIMEOUT', '10'))
     try:
         from sqlalchemy import create_engine, text
-        test_engine = create_engine(db_url, connect_args={"connect_timeout": 3})
+        test_engine = create_engine(db_url, connect_args={"connect_timeout": timeout})
         with test_engine.connect() as conn:
             conn.execute(text("SELECT 1"))
         test_engine.dispose()
         return True
-    except Exception:
+    except Exception as e:
+        # Say why, so a paused Supabase project or a bad password is visible instead of a silent fallback.
+        # The driver message carries host and user, never the password.
+        reason = str(getattr(e, 'orig', e)).strip().splitlines()[0][:300]
+        print(f">>> DATABASE: Cloud database unreachable ({reason})")
         return False
 
 class Config:
