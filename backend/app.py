@@ -26,7 +26,14 @@ def create_app(config_name=None):
     # Initialize Extensions
     db.init_app(app)
     jwt = JWTManager(app)
-    
+
+    # A token the server can't verify (signed with an old key, or malformed) means the session is over.
+    # The library answers 422 by default; 401 makes the frontend clear it and send the user to login,
+    # instead of leaving pages like the dashboard silently empty.
+    @jwt.invalid_token_loader
+    def invalid_token(reason):
+        return jsonify({'msg': f'Session is no longer valid: {reason}'}), 401
+
     # CORS Configuration
     frontend_url = app.config.get('FRONTEND_URL', 'http://localhost:5173')
     CORS(app, resources={r"/api/*": {"origins": [frontend_url, "http://localhost:5173"]}})
