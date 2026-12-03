@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import api from '../api';
 import { Chart as ChartJS, registerables } from 'chart.js';
@@ -12,7 +12,8 @@ ChartJS.register(...registerables);
 const RANGES = [
     { label: 'Today', val: '1d', period: 'today', noun: 'day' },
     { label: '7 days', val: '1w', period: 'this week', noun: 'week' },
-    { label: '30 days', val: '1m', period: 'this month', noun: 'month' }
+    { label: '30 days', val: '1m', period: 'in the last 30 days', noun: 'month' },
+    { label: 'All time', val: 'all', period: 'all time', noun: 'period' }
 ];
 
 const LEVEL_COLORS = { Maximum: '#10b981', Balanced: '#06b6d4', Light: '#f59e0b', Trace: '#f97316', Empty: '#ef4444' };
@@ -106,8 +107,11 @@ function Dashboard() {
     const [maturity, setMaturity] = useState({ evolution_level: '—', accuracy: 0 });
     const [climate, setClimate] = useState(null);
     const [loading, setLoading] = useState(true);
+    // On first load only: if the default week is empty but older decisions exist, show all time instead of zeros
+    const autoFallback = useRef(true);
 
     useEffect(() => {
+        let cancelled = false;
         setLoading(true);
         Promise.all([
             api.get(`/api/dashboard/stats?range=${activeRange}`),
@@ -116,6 +120,13 @@ function Dashboard() {
             api.get('/api/ml/intelligence-pulse'),
             api.get('/api/climate')
         ]).then(([statsRes, chartsRes, recentRes, mlRes, climateRes]) => {
+            if (cancelled) return;
+            const firstLoad = autoFallback.current;
+            autoFallback.current = false;
+            if (firstLoad && activeRange !== 'all' && !statsRes.data.total_decisions && statsRes.data.last_decision_at) {
+                setActiveRange('all');
+                return;
+            }
             setStats(statsRes.data);
             setCharts(chartsRes.data);
             setRecentDecisions(recentRes.data);
@@ -123,7 +134,8 @@ function Dashboard() {
             setClimate(climateRes.data);
         }).catch(err => {
             console.error('Dashboard fetch error:', err);
-        }).finally(() => setLoading(false));
+        }).finally(() => { if (!cancelled) setLoading(false); });
+        return () => { cancelled = true; };
     }, [activeRange]);
 
     const range = RANGES.find(r => r.val === activeRange);
@@ -204,7 +216,7 @@ function Dashboard() {
             },
             borderRadius: 6,
             borderSkipped: false,
-            maxBarThickness: activeRange === '1m' ? 14 : 36,
+            maxBarThickness: activeRange === '1m' || activeRange === 'all' ? 14 : 36,
             minBarLength: 3
         }]
     };
@@ -279,6 +291,24 @@ function Dashboard() {
                     ))}
                 </div>
             </div>
+
+            {!loading && !stats.total_decisions && (
+                <div className="dash-notice" role="status">
+                    <span>
+                        No AI decisions {range.period}.
+                        {stats.last_decision_at
+                            ? ` The latest were logged on ${new Date(stats.last_decision_at).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}.`
+                            : ' None have been logged yet.'}
+                        {' '}Running predictions logs new decisions.
+                    </span>
+                    <span className="dash-notice-actions">
+                        {stats.last_decision_at && activeRange !== 'all' && (
+                            <button type="button" onClick={() => setActiveRange('all')}>Show all time</button>
+                        )}
+                        <button type="button" onClick={() => navigate('/predictions')}>Run predictions</button>
+                    </span>
+                </div>
+            )}
 
             {/* KPIs */}
             <div className="dash-kpis">

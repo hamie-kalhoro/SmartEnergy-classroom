@@ -6465,6 +6465,41 @@ tbody tr:hover {
     white-space: nowrap;
 }
 
+.dash-notice {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    margin-bottom: 1rem;
+    padding: 0.75rem 1rem;
+    font-size: 0.85rem;
+    color: var(--text);
+    background: rgba(245, 158, 11, 0.08);
+    border: 1px solid rgba(245, 158, 11, 0.35);
+    border-radius: 12px;
+}
+
+.dash-notice-actions {
+    display: flex;
+    gap: 0.5rem;
+}
+
+.dash-notice-actions button {
+    padding: 0.3rem 0.75rem;
+    font-size: 0.78rem;
+    font-weight: 600;
+    color: var(--text);
+    background: transparent;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    cursor: pointer;
+}
+
+.dash-notice-actions button:hover {
+    border-color: #f59e0b;
+}
+
 .dash-empty {
     margin: 2rem 0;
     font-size: 0.82rem;

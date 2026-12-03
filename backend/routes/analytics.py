@@ -12,173 +12,148 @@ def get_user_now():
     """System-wide anchor for UTC+5 alignment."""
     return datetime.now(timezone.utc) + timedelta(hours=5)
 
+# Occupancy level -> representative % for averaging. Covers the five model levels
+# (Empty/Trace/Light/Balanced/Maximum) plus the legacy Low/Medium/High labels.
+OCC_MAP = {'Empty': 0, 'Trace': 5, 'Light': 30, 'Balanced': 60, 'Maximum': 100,
+           'Low': 15, 'Medium': 45, 'High': 82}
+RANGE_DAYS = {'1w': 7, '1m': 30}
+
+
+def range_utc_start(range_param, user_now):
+    """UTC start of the requested range, or None for 'all'. '1w'/'1m' are rolling windows."""
+    if range_param == 'all':
+        return None
+    local_midnight = user_now.replace(hour=0, minute=0, second=0, microsecond=0)
+    days = RANGE_DAYS.get(range_param)
+    local_start = local_midnight - timedelta(days=days - 1) if days else local_midnight
+    return local_start - timedelta(hours=5)
+
+
+def in_range(query, utc_start):
+    return query if utc_start is None else query.filter(EnergyDecision.timestamp >= utc_start)
+
+
+def avg_occupancy(levels):
+    return round(sum(OCC_MAP.get(o, 0) for o in levels) / len(levels)) if levels else 0
+
+
+def local_day_bounds_utc(local_date):
+    start = datetime.combine(local_date, datetime.min.time()) - timedelta(hours=5)
+    return start, start + timedelta(days=1)
+
+
 @analytics_bp.route('/api/dashboard/stats', methods=['GET'])
 @jwt_required()
 def get_stats():
-    print("DEBUG: /api/dashboard/stats requested")
     user_id = get_jwt_identity()
     user = db.session.get(User, user_id)
     range_param = request.args.get('range', '1w')
-    
     user_now = get_user_now()
-    if range_param == '1w':
-        days = 7
-        local_start_of_range = (user_now - timedelta(days=days)).replace(hour=0, minute=0, second=0)
-    elif range_param == '1m':
-        days = user_now.day
-        local_start_of_range = user_now.replace(day=1, hour=0, minute=0, second=0)
-    else: # '1d'
-        days = 1
-        local_start_of_range = user_now.replace(hour=0, minute=0, second=0)
-    
-    # Decisions in local-aligned UTC
-    # Local Today starts at (user_now.date()) midnight. 
-    # In UTC that is (user_now.date() - 5 hours).
-    utc_start = local_start_of_range - timedelta(hours=5)
+    utc_start = range_utc_start(range_param, user_now)
 
-    decisions_range_query = EnergyDecision.query.filter(EnergyDecision.timestamp >= utc_start)
-    decisions_count = decisions_range_query.count()
-    savings = db.session.query(func.sum(EnergyDecision.energy_saved_kwh)).filter(EnergyDecision.timestamp >= utc_start).scalar() or 0
-    
-    # Baseline: Fixed baseline for current nodes within range
-    # Assuming decisions_count represents the active intervals
+    decisions_count = in_range(EnergyDecision.query, utc_start).count()
+    savings = in_range(db.session.query(func.sum(EnergyDecision.energy_saved_kwh)), utc_start).scalar() or 0
+    # Baseline: every decision interval would have used the full 3.5 kWh without optimisation
     baseline_energy = round(decisions_count * 3.5, 1)
+    levels = [o for (o,) in in_range(db.session.query(EnergyDecision.predicted_occupancy), utc_start).all()]
 
-    occ_map = {'Low': 15, 'Medium': 45, 'High': 82, 'Maximum': 100, 'Trace': 5, 'Balanced': 60}
-    all_decisions_occ = [d.predicted_occupancy for d in decisions_range_query.all()]
-    avg_occ = round(sum(occ_map.get(o, 0) for o in all_decisions_occ) / len(all_decisions_occ)) if all_decisions_occ else 0
+    # Lets the UI explain an empty range instead of showing unexplained zeros
+    last_ts = db.session.query(func.max(EnergyDecision.timestamp)).scalar()
 
     stats = {
         'energy_saved': round(float(savings), 1),
         'baseline_energy': baseline_energy,
         'active_classrooms': Classroom.query.count(),
-        'avg_occupancy': avg_occ,
+        'avg_occupancy': avg_occupancy(levels),
         'co2_reduced': round(float(savings) * 0.0005, 2),
-        'total_decisions': decisions_count, # Filtering by range
-        'today_estimation': ReportingService.get_today_estimation()
+        'total_decisions': decisions_count,
+        'today_estimation': ReportingService.get_today_estimation(),
+        'last_decision_at': (last_ts + timedelta(hours=5)).isoformat() if last_ts else None
     }
 
     if user and user.role == 'admin':
         from ml_engine import get_ml_engine
-        ml = get_ml_engine()
-        profile = ml.get_intelligence_profile()
-        
-        # Align today's metrics
+        profile = get_ml_engine().get_intelligence_profile()
+        week_start = range_utc_start('1w', user_now)
         stats.update({
-            'saved_today': EnergyService.get_daily_summary()['savings'], 
-            'weekly_savings': round(float(db.session.query(func.sum(EnergyDecision.energy_saved_kwh)).filter(EnergyDecision.timestamp >= (user_now - timedelta(days=7) - timedelta(hours=5))).scalar() or 0), 2),
-            'efficiency_growth': profile['delta'], 
+            'saved_today': EnergyService.get_daily_summary()['savings'],
+            'weekly_savings': round(float(db.session.query(func.sum(EnergyDecision.energy_saved_kwh)).filter(EnergyDecision.timestamp >= week_start).scalar() or 0), 2),
+            'efficiency_growth': profile['delta'],
             'growth_label': 'higher' if profile['delta'] >= 0 else 'lower'
         })
-    
+
     return jsonify(stats)
+
+
+def _sum_and_levels(rows):
+    return round(float(sum(r[0] or 0 for r in rows)), 2), avg_occupancy([r[1] for r in rows])
+
 
 @analytics_bp.route('/api/dashboard/charts', methods=['GET'])
 @jwt_required()
 def get_chart_data():
-    print("DEBUG: /api/dashboard/charts requested")
     user_now = get_user_now()
     range_param = request.args.get('range', '1w')
-    
-    labels = []
-    values = []
-    today_projection = 0
-    
+    labels, values, occ_values = [], [], []
+    today_projection = ReportingService.get_today_estimation()
+    cols = (EnergyDecision.energy_saved_kwh, EnergyDecision.predicted_occupancy)
+
     if range_param == '1d':
-        hourly_labels = ['8AM', '9AM', '10AM', '11AM', '12PM', '1PM', '2PM', '3PM']
-        labels = hourly_labels
-        for idx, h in enumerate(range(8, 16)):
-            day_start_utc = datetime.combine(user_now.date(), datetime.min.time()) - timedelta(hours=5)
-            target_hour_utc = day_start_utc + timedelta(hours=h)
-            target_hour_end_utc = target_hour_utc + timedelta(hours=1)
-            
-            hourly_saved = db.session.query(func.sum(EnergyDecision.energy_saved_kwh))\
-                .filter(EnergyDecision.timestamp >= target_hour_utc, EnergyDecision.timestamp < target_hour_end_utc).scalar() or 0
-            values.append(round(float(hourly_saved), 2))
-        today_projection = ReportingService.get_today_estimation()
+        labels = ['8AM', '9AM', '10AM', '11AM', '12PM', '1PM', '2PM', '3PM']
+        day_start_utc, _ = local_day_bounds_utc(user_now.date())
+        for h in range(8, 16):
+            h_start = day_start_utc + timedelta(hours=h)
+            rows = db.session.query(*cols).filter(EnergyDecision.timestamp >= h_start,
+                                                  EnergyDecision.timestamp < h_start + timedelta(hours=1)).all()
+            saved, occ = _sum_and_levels(rows)
+            values.append(saved)
+            occ_values.append(occ)
+
+    elif range_param == 'all':
+        # One bar per local day that has decisions, so a sparse history stays readable
+        by_day = {}
+        for ts, saved, occ in db.session.query(EnergyDecision.timestamp, *cols).all():
+            by_day.setdefault((ts + timedelta(hours=5)).date(), []).append((saved, occ))
+        for day in sorted(by_day)[-60:]:
+            saved, occ = _sum_and_levels(by_day[day])
+            labels.append(day.strftime('%d %b'))
+            values.append(saved)
+            occ_values.append(occ)
+
     else:
-        days = 7 if range_param == '1w' else user_now.day
+        days = RANGE_DAYS.get(range_param, 7)
         for i in range(days - 1, -1, -1):
-            target_local_date = (user_now - timedelta(days=i)).date()
-            
-            # PERFECT WEEKEND SHUTDOWN: Force 0
-            if target_local_date.weekday() >= 5:
-                daily_saved = 0
-            else:
-                # Query by adjusting the day's local range to UTC
-                day_start_utc = datetime.combine(target_local_date, datetime.min.time()) - timedelta(hours=5)
-                day_end_utc = day_start_utc + timedelta(days=1)
-                
-                daily_saved = db.session.query(func.sum(EnergyDecision.energy_saved_kwh))\
-                    .filter(EnergyDecision.timestamp >= day_start_utc, EnergyDecision.timestamp < day_end_utc).scalar() or 0
-            
-            label = target_local_date.strftime('%a') if range_param == '1w' else target_local_date.strftime('%d %b')
-            labels.append(label)
-            values.append(round(float(daily_saved), 2))
-            
-            if i == 0:
-                today_projection = ReportingService.get_today_estimation()
-    
-    occ_labels = []
-    occ_values = []
-    occ_map = {'Low': 15, 'Medium': 45, 'High': 82, 'Maximum': 100, 'Trace': 5, 'Balanced': 60}
-    
-    if range_param == '1d':
-        occ_labels = ['8AM', '9AM', '10AM', '11AM', '12PM', '1PM', '2PM', '3PM']
-        occ_values = [0] * len(occ_labels)
-        for idx, h in enumerate(range(8, 16)):
-            day_start_utc = datetime.combine(user_now.date(), datetime.min.time()) - timedelta(hours=5)
-            target_hour_utc = day_start_utc + timedelta(hours=h)
-            target_hour_end_utc = target_hour_utc + timedelta(hours=1)
-            
-            avg_bin = db.session.query(EnergyDecision.predicted_occupancy)\
-                .filter(EnergyDecision.timestamp >= target_hour_utc, EnergyDecision.timestamp < target_hour_end_utc).all()
-            
-            if avg_bin:
-                occ_values[idx] = round(sum(occ_map.get(o[0], 0) for o in avg_bin) / len(avg_bin))
-    else:
-        occ_labels = labels
-        for i in range(days - 1, -1, -1):
-            target_local_date = (user_now - timedelta(days=i)).date()
-            if target_local_date.weekday() >= 5:
+            local_date = (user_now - timedelta(days=i)).date()
+            labels.append(local_date.strftime('%a') if range_param == '1w' else local_date.strftime('%d %b'))
+            # Weekend shutdown: campus closed, nothing to save
+            if local_date.weekday() >= 5:
+                values.append(0)
                 occ_values.append(0)
-            else:
-                day_start_utc = datetime.combine(target_local_date, datetime.min.time()) - timedelta(hours=5)
-                day_end_utc = day_start_utc + timedelta(days=1)
-                
-                daily_occ = db.session.query(EnergyDecision.predicted_occupancy)\
-                    .filter(EnergyDecision.timestamp >= day_start_utc, EnergyDecision.timestamp < day_end_utc).all()
-                if daily_occ:
-                    occ_values.append(round(sum(occ_map.get(o[0], 0) for o in daily_occ) / len(daily_occ)))
-                else:
-                    occ_values.append(0)
+                continue
+            d_start, d_end = local_day_bounds_utc(local_date)
+            rows = db.session.query(*cols).filter(EnergyDecision.timestamp >= d_start,
+                                                  EnergyDecision.timestamp < d_end).all()
+            saved, occ = _sum_and_levels(rows)
+            values.append(saved)
+            occ_values.append(occ)
 
     return jsonify({
         'weekly': {'labels': labels, 'data': values, 'today_projection': today_projection},
-        'hourly': {'labels': occ_labels, 'data': occ_values}
+        'hourly': {'labels': labels, 'data': occ_values}
     })
+
 
 @analytics_bp.route('/api/decisions/recent', methods=['GET'])
 @jwt_required()
 def get_recent_decisions():
     range_param = request.args.get('range', '1w')
-    user_now = get_user_now()
-    if range_param == '1d':
-        local_start = user_now.replace(hour=0, minute=0, second=0)
-        utc_start = local_start - timedelta(hours=5)
-        decisions = EnergyDecision.query.filter(EnergyDecision.timestamp >= utc_start).order_by(EnergyDecision.timestamp.desc()).limit(10).all()
-    elif range_param == '1m':
-        local_start = user_now.replace(day=1, hour=0, minute=0, second=0)
-        utc_start = local_start - timedelta(hours=5)
-        decisions = EnergyDecision.query.filter(EnergyDecision.timestamp >= utc_start).order_by(EnergyDecision.energy_saved_kwh.desc()).limit(10).all()
-    else:
-        local_start = (user_now - timedelta(days=7)).replace(hour=0, minute=0, second=0)
-        utc_start = local_start - timedelta(hours=5)
-        decisions = EnergyDecision.query.filter(EnergyDecision.timestamp >= utc_start).order_by(EnergyDecision.energy_saved_kwh.desc()).limit(10).all()
+    utc_start = range_utc_start(range_param, get_user_now())
+    order = EnergyDecision.timestamp.desc() if range_param == '1d' else EnergyDecision.energy_saved_kwh.desc()
+    decisions = in_range(EnergyDecision.query, utc_start).order_by(order).limit(10).all()
     return jsonify([{
         'id': d.id,
         'classroom': d.classroom.name if d.classroom else "Unknown Room",
-        'timestamp': (d.timestamp + timedelta(hours=5)).strftime('%H:%M'), # Show Local Time
+        'timestamp': (d.timestamp + timedelta(hours=5)).strftime('%d %b %H:%M' if range_param == 'all' else '%H:%M'),
         'occupancy': d.predicted_occupancy,
         'saved': d.energy_saved_kwh
     } for d in decisions])
